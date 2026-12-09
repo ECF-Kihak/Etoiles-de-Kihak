@@ -44,6 +44,11 @@ button:disabled{opacity:.5}.full{width:100%}
 .tag.approved{color:var(--ok)}.tag.pending{color:var(--warn)}.tag.rejected{color:var(--bad)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:420px){.grid{grid-template-columns:1fr}}
 img.proof{width:100%;max-height:200px;object-fit:cover;border-radius:12px;margin:8px 0}
+.proof{cursor:zoom-in}
+.proof-viewer{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.96);display:flex;align-items:center;justify-content:center;padding:56px 12px 16px;box-sizing:border-box}
+.proof-viewer img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}
+.proof-viewer button{position:absolute;top:calc(12px + env(safe-area-inset-top,0px));right:12px;background:#fff;color:#111;font-size:22px;line-height:1;padding:10px 15px;border-radius:999px}
+
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
 nav button{flex:1;background:none;color:var(--mut);border-radius:0;padding:10px 4px;font-size:12px}nav button b{display:block;font-size:20px}nav button.on{color:var(--brand)}
 .hero .art{margin-top:6px}.hero .dt{margin-top:8px;font-size:13px;color:var(--gold);font-weight:600}.dc{border-inline-start:4px solid var(--gold)}.dc h3{margin:0 0 4px;font-size:14px;color:var(--brand)}.dc p{margin:0;line-height:1.7;font-size:14px}.dc .rf{font-size:12px;color:var(--mut);margin-top:4px}
@@ -104,7 +109,61 @@ async function openPlayer(x,i){
   }catch(e){S.err=e.message;render();return}
   S.pi=i;S.wk=curP();go('player');
 }
-function loadPhoto(id){if(S.photos[id]!==undefined)return;S.photos[id]=null;getDoc(doc(db,'photos',id)).then(r=>{S.photos[id]=r.exists()?r.data().data:'';render()}).catch(()=>{S.photos[id]=''})}
+
+const PHOTO_CHUNK_SIZE=500000;
+async function saveOriginalPhoto(id,file){
+  if(!file.type.startsWith('image/'))throw new Error('اختاري ملف صورة صحيح.');
+  if(file.size>10*1024*1024)throw new Error('حجم الصورة أكبر من 10 ميجابايت.');
+  const dataUrl=await new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(new Error('تعذر قراءة الصورة.'));
+    reader.readAsDataURL(file);
+  });
+  const base64=String(dataUrl).split(',')[1]||'';
+  const count=Math.ceil(base64.length/PHOTO_CHUNK_SIZE);
+  const written=[];
+  try{
+    for(let i=0;i<count;i++){
+      const chunkId=id+'_'+i;
+      await setDoc(doc(db,'photoChunks',chunkId),{
+        owner:id,index:i,data:base64.slice(i*PHOTO_CHUNK_SIZE,(i+1)*PHOTO_CHUNK_SIZE)
+      });
+      written.push(chunkId);
+    }
+    await setDoc(doc(db,'photos',id),{mime:file.type||'image/jpeg',size:file.size,chunks:count});
+  }catch(e){
+    for(const chunkId of written)await deleteDoc(doc(db,'photoChunks',chunkId)).catch(()=>{});
+    throw e;
+  }
+}
+async function getPhotoURL(id){
+  const r=await getDoc(doc(db,'photos',id));
+  if(!r.exists())return '';
+  const d=r.data();
+  // Older submissions stored one compressed data URL directly in photos/{id}.
+  if(typeof d.data==='string')return d.data;
+  if(!Number.isInteger(d.chunks)||d.chunks<1)return '';
+  const parts=[];
+  for(let i=0;i<d.chunks;i++){
+    const c=await getDoc(doc(db,'photoChunks',id+'_'+i));
+    if(!c.exists())throw new Error('جزء من صورة الإثبات غير موجود.');
+    parts.push(c.data().data);
+  }
+  return 'data:'+(d.mime||'image/jpeg')+';base64,'+parts.join('');
+}
+async function deletePhoto(id){
+  const r=await getDoc(doc(db,'photos',id));
+  if(r.exists()){
+    const d=r.data();
+    if(Number.isInteger(d.chunks)){
+      for(let i=0;i<d.chunks;i++)await deleteDoc(doc(db,'photoChunks',id+'_'+i)).catch(()=>{});
+    }
+    await deleteDoc(doc(db,'photos',id));
+  }
+}
+
+function loadPhoto(id){if(S.photos[id]!==undefined)return;S.photos[id]=null;getPhotoURL(id).then(url=>{S.photos[id]=url;render()}).catch(e=>{S.photos[id]='';S.err=e.message;render()})}
 let unD=null,dKey='';
 function watch(){const x=S.view==='player'&&myTeam(),P=PERIODS[S.wk],key=x?x.id+'|'+S.wk:'';if(key===dKey)return;dKey=key;if(unD){unD();unD=null}S.psubs=[];if(!x||!P)return;
   const ids=S.wk===0?[0,1,2,3,4,9]:[P.id];
@@ -156,10 +215,14 @@ function vPlayer(app){
       if(!file)return;let n=1;
       if(num){n=Math.floor(+num.value);if(!(n>=1)){alert(t('claim'));return}}
       b1.disabled=true;b2.disabled=true;
-      try{const photo=await compress(file,720,.6);
-        await setDoc(doc(db,'photos',id),{data:photo});
+      let photoSaved=false;
+      try{
+        await saveOriginalPhoto(id,file);photoSaved=true;
         await setDoc(doc(db,'subs',id),{teamId:x.id,pi:i,p:w,type:k,...(gos?{day:gd}:{}),n,p:P.id,status:'pending',points:0,reason:'',ts:Date.now()});
-      }catch(e){S.err=e.message;render()}};
+      }catch(e){
+        if(photoSaved)await deletePhoto(id).catch(()=>{});
+        S.err=e.message;render()
+      }};
     const fc=h('input',{type:'file',accept:'image/*',capture:'environment',style:'display:none',onchange:()=>send(fc.files[0])}),fg=h('input',{type:'file',accept:'image/*',style:'display:none',onchange:()=>send(fg.files[0])});
     const dis=stt==='approved',b1=h('button',{cls:s?'alt':'',disabled:dis,onclick:()=>fc.click()},t('cam')),b2=h('button',{cls:'alt',disabled:dis,onclick:()=>fg.click()},t('gal'));
     const chips=gos?h('div',{cls:'chips'},days.map(d=>{const q=mine.find(z=>z.id===x.id+'_'+i+'_'+P.id+'_gospel_'+d)||mine.find(z=>[0,1,2,3,4].includes(z.p)&&z.type==='gospel'&&z.day===d),m=q?(q.status==='approved'?'✓':q.status==='rejected'?'✗':'⏳'):'';
@@ -179,7 +242,13 @@ async function review(s,status,points,reason){
     if(status==='approved'&&ts.exists()){const d=ts.data(),a=[...(d.ppts||[])];while(a.length<d.players.length)a.push(0);a[s.pi]=(a[s.pi]||0)+points;tx.update(tr,{pts:(d.pts||0)+points,ppts:a})}
     tx.update(sr,{status,points:status==='approved'?points:0,reason});
   });
-  deleteDoc(doc(db,'photos',s.id)).catch(()=>{});delete S.photos[s.id];
+  // Keep the proof after rejection so the admin can review it again.
+  // Delete it only after the approval transaction has completed successfully.
+  if(status==='approved'){
+    await deletePhoto(s.id);
+    delete S.photos[s.id];
+  }
+  render();
 }
 async function adjust(x,i){
   const v=prompt(t('adjp'));if(v===null)return;const n=Math.floor(+v);if(!n)return;
@@ -187,8 +256,18 @@ async function adjust(x,i){
 async function delTeam(x){
   if(!confirm(t('sure')))return;
   try{for(const c of ['bind','subs']){const q=await getDocs(query(collection(db,c),where('teamId','==',x.id)));
-      for(const d of q.docs){if(c==='subs')await deleteDoc(doc(db,'photos',d.id)).catch(()=>{});await deleteDoc(d.ref)}}
+      for(const d of q.docs){if(c==='subs')await deletePhoto(d.id).catch(()=>{});await deleteDoc(d.ref)}}
     await deleteDoc(doc(db,'teams',x.id));if(S.tid===x.id)S.tid=null}catch(e){S.err=e.message;render()}}
+function showProof(src){
+  if(!src)return;
+  const overlay=h('div',{cls:'proof-viewer',role:'dialog','aria-modal':'true','aria-label':'Full screen proof image',onclick:close});
+  const closeBtn=h('button',{type:'button','aria-label':'Close image',onclick:e=>{e.stopPropagation();close()}},'✕');
+  const img=h('img',{src,alt:'Proof image',onclick:e=>e.stopPropagation()});
+  function close(){overlay.remove();document.removeEventListener('keydown',onKey)}
+  function onKey(e){if(e.key==='Escape')close()}
+  overlay.append(closeBtn,img);document.body.append(overlay);
+  document.addEventListener('keydown',onKey);
+}
 function vAdmin(app){
   if(!S.adm){
     const em=h('input',{type:'email',placeholder:'Email'}),pw=h('input',{type:'password',placeholder:t('apin')});
@@ -202,7 +281,7 @@ function vAdmin(app){
     const inp=h('input',{type:'number',min:'0',value:def,inputmode:'numeric'}),rs=h('input',{placeholder:t('reason')});
     const rv=st=>()=>review(s,st,Math.max(0,Math.floor(+inp.value||0)),rs.value.trim()).catch(e=>{S.err=e.message;render()});
     app.append(h('div',{cls:'card'},h('b',{},L[S.lang].a[ai]+(s.type==='gospel'?(s.day?' · '+fmt(s.day):''):(s.type==='kahoot'||s.type==='quiz')?' · '+s.n:'')),h('div',{cls:'sm'},(tm?tm.name+' · '+(tm.players[s.pi]||'?'):'?')+' · '+ptitle(PERIODS.find((p,j)=>p.id===s.p||(j===0&&[0,1,2,3,4].includes(s.p))))),
-      S.photos[s.id]?h('img',{cls:'proof',src:S.photos[s.id],alt:''}):h('div',{cls:'msg'},'…'),h('div',{cls:'sm'},t('pts')),inp,rs,
+      S.photos[s.id]?h('img',{cls:'proof',src:S.photos[s.id],alt:'',title:'اضغط لعرض الصورة بالحجم الكامل',onclick:()=>showProof(S.photos[s.id])}):h('div',{cls:'msg'},'…'),h('div',{cls:'sm'},t('pts')),inp,rs,
       h('div',{cls:'row'},h('button',{cls:'ok grow',onclick:rv('approved')},t('approve')),h('button',{cls:'bad grow',onclick:rv('rejected')},t('reject')))));
   });
   app.append(h('h2',{},t('alerts')+' ('+S.alerts.length+')'));
