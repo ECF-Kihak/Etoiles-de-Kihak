@@ -214,7 +214,7 @@ function vPlayer(app){
     const send=async file=>{
       if(!file)return;let n=1;
       if(num){n=Math.floor(+num.value);if(!(n>=1)){alert(t('claim'));return}}
-      b1.disabled=true;
+      b1.disabled=true;if(b2)b2.disabled=true;
       let photoSaved=false;
       try{
         await saveOriginalPhoto(id,file);photoSaved=true;
@@ -224,13 +224,16 @@ function vPlayer(app){
         S.err=e.message;render()
       }};
     const fc=h('input',{type:'file',accept:'image/*',capture:'environment',style:'display:none',onchange:()=>send(fc.files[0])});
+    // معرض الصور متاح فقط لمهمة المسابقة (quiz)، أما باقي المهام فكاميرا فقط.
+    const fg=k==='quiz'?h('input',{type:'file',accept:'image/*',style:'display:none',onchange:()=>send(fg.files[0])}):null;
     const dis=stt==='approved',b1=h('button',{cls:s?'alt':'',disabled:dis,onclick:()=>fc.click()},t('cam'));
+    const b2=fg?h('button',{cls:'alt',disabled:dis,onclick:()=>fg.click()},S.lang==='ar'?'المعرض':'Gallery'):null;
     const chips=gos?h('div',{cls:'chips'},days.map(d=>{const q=mine.find(z=>z.id===x.id+'_'+i+'_'+P.id+'_gospel_'+d),m=q?(q.status==='approved'?'✓':q.status==='rejected'?'✗':'⏳'):'';
       return h('button',{cls:'alt'+(d===gd?' on':''),disabled:d>tdy,onclick:()=>{S.gd=d;render()}},new Date(d+'T12:00:00Z').toLocaleDateString(LC[S.lang],{weekday:'short',day:'numeric',timeZone:'UTC'})+' '+m)})):null;
     g.append(h('div',{cls:'card',style:gos?'grid-column:1/-1':''},h('div',{cls:'row'},h('span',{style:'font-size:24px'},ic),h('div',{cls:'grow'},h('b',{},L[S.lang].a[ai]),h('div',{cls:'sm'},own?t('ptsin'):val+' '+t('pts')+(gos?' / '+t('gd'):'')))),
       chips,gos?h('div',{cls:'sm'},fmt(gd)):null,
       stt?h('div',{style:'margin-top:6px'},h('span',{cls:'tag '+stt},t(stt)+(stt==='approved'?' · '+s.points+' '+t('pts'):'')),stt==='rejected'&&s.reason?h('div',{cls:'sm'},t('reason')+': '+s.reason):null):null,
-      num,h('div',{cls:'row',style:'margin-top:8px'},b1),fc));
+      num,h('div',{cls:'row',style:'margin-top:8px'},b1,b2),fc,fg));
   });
   app.append(g);
 }
